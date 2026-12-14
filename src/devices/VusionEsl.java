@@ -15,18 +15,22 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Vusion GL340 4.2" shelf label running the open CC2510 firmware:
- * 400x300, black/white/red, NXP NT3H2111 NFC front end.
+ * Vusion shelf label running the open CC2510 firmware: black/white/red
+ * panel, NXP NT3H2111 NFC front end.
  *
- * <p>Images are sent over the NTAG SRAM pass-through as 64-byte frames
- * (BEGIN, DATA..., END). See the firmware's PROTOCOL.md.
+ * <p>The protocol is the same for the whole family; each instance carries
+ * the panel's native size (see the firmware's board.h). Images are sent over
+ * the NTAG SRAM pass-through as 64-byte frames (BEGIN, DATA..., END). See the
+ * firmware's PROTOCOL.md.
  */
-public final class VusionGL340 implements EinkDevice, OtaDevice, TextDevice {
-    private static final DeviceProfile PROFILE =
-            new DeviceProfile("Vusion GL340", 400, 300, Palette.BWR);
+public final class VusionEsl implements EinkDevice, OtaDevice, TextDevice {
+    /** 4.2" GL340: 400x300 BWR, panel scanned as-is. */
+    public static final VusionEsl VUSION_42_GL340 = new VusionEsl(
+            new DeviceProfile("Vusion 4.2 BWR GL340", 400, 300, Palette.BWR));
+    /** 2.6" GU440: 152x296 BWR native panel (mounted at 90 degrees in the case). */
+    public static final VusionEsl VUSION_26_GU440 = new VusionEsl(
+            new DeviceProfile("Vusion 2.6 BWR GU440", 152, 296, Palette.BWR));
 
-    private static final int WIDTH = 400;
-    private static final int HEIGHT = 300;
     private static final int FRAME_SIZE = 64;
     private static final int DATA_PER_FRAME = 60;
 
@@ -45,9 +49,15 @@ public final class VusionGL340 implements EinkDevice, OtaDevice, TextDevice {
     private static final int BLACK = 0xFF000000;
     private static final int RED = 0xFFFF0000;
 
+    private final DeviceProfile profile;
+
+    private VusionEsl(DeviceProfile profile) {
+        this.profile = profile;
+    }
+
     @Override
     public DeviceProfile profile() {
-        return PROFILE;
+        return profile;
     }
 
     @Override
@@ -83,13 +93,15 @@ public final class VusionGL340 implements EinkDevice, OtaDevice, TextDevice {
                 + " sram-unread=" + sramUnread;
     }
 
-    /** Two 1-bit planes, black then red, 50 bytes per row, MSB is the left pixel. */
-    public static byte[] encode(EinkImage image) {
-        int rowBytes = WIDTH / 8;
-        int plane = rowBytes * HEIGHT;
+    /** Two 1-bit planes, black then red, width/8 bytes per row, MSB is the left pixel. */
+    public byte[] encode(EinkImage image) {
+        int width = profile.width();
+        int height = profile.height();
+        int rowBytes = width / 8;
+        int plane = rowBytes * height;
         byte[] payload = new byte[plane * 2];
-        for (int y = 0; y < HEIGHT; y++) {
-            for (int x = 0; x < WIDTH; x++) {
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
                 int index = y * rowBytes + (x >> 3);
                 int bit = 0x80 >> (x & 7);
                 int color = image.palette().colors[image.pixel(x, y)];
@@ -137,12 +149,12 @@ public final class VusionGL340 implements EinkDevice, OtaDevice, TextDevice {
     }
 
     /** BEGIN, DATA frames for the PackBits stream and END - for an image payload. */
-    public static List<byte[]> frames(byte[] payload) {
-        return frames(payload, WIDTH, HEIGHT, FORMAT_IMAGE, 0);
+    public List<byte[]> frames(byte[] payload) {
+        return frames(payload, profile.width(), profile.height(), FORMAT_IMAGE, 0);
     }
 
     /** Frames for a raw CC2510 application binary (loaded at 0x0800). */
-    public static List<byte[]> firmwareFrames(byte[] firmware) {
+    public List<byte[]> firmwareFrames(byte[] firmware) {
         return frames(firmware, 0, 0, FORMAT_FIRMWARE, crc16(firmware));
     }
 

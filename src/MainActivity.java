@@ -37,7 +37,7 @@ import android.widget.Spinner;
 import android.widget.TextView;
 
 import com.example.einktap.devices.EinkDevice;
-import com.example.einktap.devices.VusionGL340;
+import com.example.einktap.devices.VusionEsl;
 import com.example.einktap.devices.OtaDevice;
 import com.example.einktap.devices.TextDevice;
 import com.example.einktap.devices.VidabaySnap;
@@ -69,7 +69,8 @@ public class MainActivity extends Activity {
     // The devices we support, alphabetically by profile name; the device view picks one.
     private final EinkDevice[] devices = {
             new VidabaySnap(),
-            new VusionGL340(),
+            VusionEsl.VUSION_26_GU440,
+            VusionEsl.VUSION_42_GL340,
             new WaveshareNfcB(WaveshareProfileB.NFC_1IN54),
     };
     private EinkDevice device = devices[0];
