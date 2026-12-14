@@ -3,6 +3,7 @@ package com.example.einktap;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -17,7 +18,8 @@ import android.view.View;
  */
 public final class CropView extends View {
     private final Matrix matrix = new Matrix();
-    private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint sourcePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint resultPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint dim = new Paint();
     private final RectF viewport = new RectF();
     private final ScaleGestureDetector scaleDetector;
@@ -25,6 +27,7 @@ public final class CropView extends View {
 
     private Bitmap bitmap;
     private Bitmap result; // the dithered viewport, shown until the next touch
+    private int turn;      // temporary display rotation while the slider is dragged
     private int aspectWidth;
     private int aspectHeight;
     private boolean initialized; // the matrix holds a valid fit for the current bitmap
@@ -71,6 +74,18 @@ public final class CropView extends View {
     /** Shows the dithered viewport instead of the source image (null: source again). */
     public void setResult(Bitmap result) {
         this.result = result;
+        invalidate();
+    }
+
+    /** Color adjustment for the source; {@link #crop()} returns the adjusted pixels too. */
+    public void setColorFilter(ColorFilter filter) {
+        sourcePaint.setColorFilter(filter);
+        invalidate();
+    }
+
+    /** Turns the drawing by degrees without touching the bitmap, for live slider feedback. */
+    public void setTurn(int degrees) {
+        turn = degrees;
         invalidate();
     }
 
@@ -189,10 +204,13 @@ public final class CropView extends View {
         canvas.save();
         canvas.clipRect(viewport);
         canvas.drawColor(0xFFFFFFFF); // letterbox matches what gets sent
+        if (turn != 0) {
+            canvas.rotate(turn, viewport.centerX(), viewport.centerY());
+        }
         if (result != null) {
-            canvas.drawBitmap(result, null, viewport, paint);
+            canvas.drawBitmap(result, null, viewport, resultPaint);
         } else {
-            canvas.drawBitmap(bitmap, matrix, paint);
+            canvas.drawBitmap(bitmap, matrix, sourcePaint);
         }
         canvas.restore();
         canvas.drawRect(0, 0, getWidth(), viewport.top, dim);
@@ -219,7 +237,7 @@ public final class CropView extends View {
         float scale = aspectWidth / viewport.width();
         canvas.scale(scale, scale);
         canvas.translate(-viewport.left, -viewport.top);
-        canvas.drawBitmap(bitmap, matrix, paint);
+        canvas.drawBitmap(bitmap, matrix, sourcePaint);
         return out;
     }
 }

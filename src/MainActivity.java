@@ -8,6 +8,8 @@ import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -33,6 +35,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 
@@ -43,6 +46,7 @@ import com.example.einktap.devices.TextDevice;
 import com.example.einktap.devices.VidabaySnap;
 import com.example.einktap.devices.WaveshareNfcB;
 import com.example.einktap.devices.WaveshareProfileB;
+import com.example.einktap.image.Adjustments;
 import com.example.einktap.image.Dither;
 import com.example.einktap.image.EinkImage;
 import com.example.einktap.image.ImageLoader;
@@ -65,6 +69,14 @@ public class MainActivity extends Activity {
     private static final int TAB_DEVICE = 0;
     private static final int TAB_IMAGE = 1;
     private static final int TAB_TEXT = 2;
+
+    // Image tools: one button each, the slider edits the selected one.
+    private static final int TOOL_ROTATE = 0;
+    private static final int TOOL_BRIGHTNESS = 1;
+    private static final int TOOL_CONTRAST = 2;
+    private static final int TOOL_SATURATION = 3;
+    private static final String[] TOOL_NAMES = {"Rotate", "Bright", "Contrast", "Saturation"};
+    private static final int ADJUST_MAX = 100; // adjustments run -ADJUST_MAX..ADJUST_MAX
 
     // The devices we support, alphabetically by profile name; the device view picks one.
     private final EinkDevice[] devices = {
@@ -93,6 +105,15 @@ public class MainActivity extends Activity {
     private int accent; // theme color for an armed Send button
     private int tab = TAB_IMAGE;
     private Dither.Method ditherMethod = Dither.Method.FLOYD_STEINBERG;
+
+    // Editing state: the image turn and the adjustments applied before dithering.
+    private int rotation; // image turned clockwise, degrees: 0..360
+    private Bitmap original; // the picked image, before rotation
+    private final int[] adjustments = new int[3]; // brightness, contrast, saturation: -100..100
+    private int tool = TOOL_BRIGHTNESS;
+    private SeekBar slider;
+    private TextView sliderValue;
+    private final Button[] toolButtons = new Button[TOOL_NAMES.length];
 
     private Bitmap source;
     private EinkImage current;
@@ -132,6 +153,10 @@ public class MainActivity extends Activity {
         TypedValue accentValue = new TypedValue();
         getTheme().resolveAttribute(android.R.attr.colorAccent, accentValue, true);
         accent = accentValue.data;
+        TypedArray tabStyleAttr = obtainStyledAttributes(
+                new int[]{android.R.attr.buttonStyleInset});
+        int tabStyle = tabStyleAttr.getResourceId(0, 0);
+        tabStyleAttr.recycle();
 
         status = new TextView(this);
         status.setMinLines(3);
@@ -188,6 +213,77 @@ public class MainActivity extends Activity {
         });
         ditherPicker.setSelection(ditherMethod.ordinal());
 
+        // ---- image editing: one slider for the selected tool, redrawn on release
+        slider = new SeekBar(this);
+        sliderValue = new TextView(this);
+        sliderValue.setGravity(Gravity.CENTER);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                updateSliderValue(progress);
+                if (tool == TOOL_ROTATE) {
+                    if (fromUser) {
+                        // The source already carries the applied rotation: preview the delta.
+                        cropView.setTurn(progress - rotation);
+                    }
+                    return;
+                }
+                if (!fromUser) {
+                    return;
+                }
+                adjustments[tool - 1] = progress - ADJUST_MAX;
+                applyAdjustments();
+                cropView.setResult(null);
+                pendingImage = null;
+                updateSendButtons();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+                cropView.setResult(null); // show the adjusted source while dragging
+                pendingImage = null;
+                updateSendButtons();
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+                if (tool == TOOL_ROTATE) {
+                    cropView.setTurn(0);
+                    rotation = bar.getProgress();
+                    applyRotation();
+                } else {
+                    ditherViewport();
+                }
+            }
+        });
+        LinearLayout sliderRow = new LinearLayout(this);
+        sliderRow.setOrientation(LinearLayout.HORIZONTAL);
+        sliderRow.setGravity(Gravity.CENTER_VERTICAL);
+        sliderRow.setPadding(gap, gap, gap, 0);
+        sliderRow.addView(slider, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sliderRow.addView(sliderValue, new LinearLayout.LayoutParams(
+                dp(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < TOOL_NAMES.length; i++) {
+            final int index = i;
+            Button button = insetButton(TOOL_NAMES[i], tabStyle);
+            button.setTextSize(12);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setOnClickListener(v -> selectTool(index));
+            toolButtons[i] = button;
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) {
+                params.setMarginStart(gap);
+            }
+            tools.addView(button, params);
+        }
+        selectTool(tool);
+
         Button pick = new Button(this);
         pick.setText("Pick image");
         pick.setOnClickListener(v -> pickImage());
@@ -219,6 +315,8 @@ public class MainActivity extends Activity {
         imagePage.setOrientation(LinearLayout.VERTICAL);
         imagePage.addView(cropView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        imagePage.addView(sliderRow);
+        imagePage.addView(tools);
         imagePage.addView(labeled("Algorithm", ditherPicker));
         imagePage.addView(imageButtons);
 
@@ -275,10 +373,6 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        TypedArray tabStyleAttr = obtainStyledAttributes(
-                new int[]{android.R.attr.buttonStyleInset});
-        int tabStyle = tabStyleAttr.getResourceId(0, 0);
-        tabStyleAttr.recycle();
         tabs[TAB_DEVICE] = tab("Device", TAB_DEVICE, tabStyle);
         tabs[TAB_IMAGE] = tab("Image", TAB_IMAGE, tabStyle);
         tabs[TAB_TEXT] = tab("Text", TAB_TEXT, tabStyle);
@@ -308,11 +402,17 @@ public class MainActivity extends Activity {
     }
 
     private Button tab(String text, int id, int style) {
+        Button button = insetButton(text, style);
+        button.setOnClickListener(v -> switchTo(id));
+        return button;
+    }
+
+    /** A flat button in the tab style, with the text color the theme's buttons need. */
+    private Button insetButton(String text, int style) {
         Button button = new Button(this, null, 0, style);
         button.setAllCaps(false);
         button.setTextColor(0xFF000000);
         button.setText(text);
-        button.setOnClickListener(v -> switchTo(id));
         return button;
     }
 
@@ -574,6 +674,50 @@ public class MainActivity extends Activity {
         imageSend.setEnabled(true);
     }
 
+    /** Selects which value the slider edits. */
+    private void selectTool(int index) {
+        tool = index;
+        for (int i = 0; i < toolButtons.length; i++) {
+            toolButtons[i].setTypeface(i == index ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+        if (index == TOOL_ROTATE) {
+            slider.setMax(360);
+            slider.setProgress(rotation);
+        } else {
+            slider.setMax(2 * ADJUST_MAX);
+            slider.setProgress(adjustments[index - 1] + ADJUST_MAX);
+        }
+    }
+
+    /** Applies the adjustments to the source preview and to what gets dithered. */
+    private void applyAdjustments() {
+        cropView.setColorFilter(new ColorMatrixColorFilter(Adjustments.matrix(
+                adjustments[0], adjustments[1], adjustments[2])));
+    }
+
+    /** Shows the slider's value next to it: degrees for rotation, -100..100 otherwise. */
+    private void updateSliderValue(int progress) {
+        sliderValue.setText(tool == TOOL_ROTATE
+                ? progress + "°" : String.valueOf(progress - ADJUST_MAX));
+    }
+
+    /** Turns the picked image and shows it in the crop view. */
+    private void applyRotation() {
+        if (original == null) {
+            return;
+        }
+        int turn = rotation % 360;
+        if (turn == 0) {
+            source = original;
+        } else {
+            Matrix matrix = new Matrix();
+            matrix.setRotate(turn);
+            source = Bitmap.createBitmap(original, 0, 0, original.getWidth(),
+                    original.getHeight(), matrix, true);
+        }
+        cropView.setBitmap(source, device.profile().width(), device.profile().height());
+    }
+
     private void pickImage() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -594,9 +738,8 @@ public class MainActivity extends Activity {
                     if (decoded == null) {
                         status.setText("Could not read the image");
                     } else {
-                        source = decoded;
-                        cropView.setBitmap(source, device.profile().width(),
-                                device.profile().height());
+                        original = decoded;
+                        applyRotation();
                     }
                 });
             } catch (IOException e) {
