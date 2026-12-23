@@ -65,9 +65,30 @@ public final class VidabaySnap implements EinkDevice {
         return isoDep == null ? null : new IsoDepLink(isoDep);
     }
 
+    /** Reads the model, firmware and id with query commands only; nothing is written. */
     @Override
-    public String tagInfo(Link link) {
-        return "";
+    public String tagInfo(Link link) throws IOException {
+        link.setTimeout(COMMAND_TIMEOUT);
+        byte[] probe = send(link, frame(new byte[]{0x00, 0x00, 0x00, 0x00, 0x01}));
+        if (probe.length > 3 && probe[2] == 0x26 && probe[3] == 0x52) {
+            return "Other VidaBay protocol variant (2652)";
+        }
+        byte[] info = send(link, frame(new byte[]{0x00, 0x4A, 0x01, 0x00}));
+        if (info.length < TOKEN_OFFSET + 4) {
+            return "Not a VidaBay tag: short device info (" + info.length + " bytes)";
+        }
+        byte[] token = Arrays.copyOfRange(info, TOKEN_OFFSET, TOKEN_OFFSET + 4);
+        // The vendor app reads the id as answer[4] - 1 bytes from offset 6.
+        byte[] hw = send(link, frame(new byte[]{0x00, 0x4A, 0x01, 0x09, 0x00}, token));
+        int idLength = hw.length > 4 ? Math.min((hw[4] & 0xFF) - 1, hw.length - 6) : 0;
+        String id = idLength > 0 ? Util.hex(Arrays.copyOfRange(hw, 6, 6 + idLength)) : "?";
+        // Probe byte 5 is the tag's cipher, per the vendor app; it is not used for images.
+        String cipher = probe.length > 5 ? (probe[5] == 0 ? "AES" : probe[5] == 1 ? "SM4"
+                : String.format("cipher %02X", probe[5])) : "?";
+        return "VidaBay " + new String(info, 6, 14).trim()
+                + "\nfirmware " + firmwareVersion(info) + ", " + u16(info, 21) + "x"
+                + u16(info, 23) + ", flag " + info[MODEL_FLAG] + ", " + cipher
+                + "\nid " + id;
     }
 
     /** Sends the image; a failure carries the tag's raw answers so it can be diagnosed. */
