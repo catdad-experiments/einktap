@@ -28,6 +28,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -77,6 +78,7 @@ public class MainActivity extends Activity {
     private static final int TOOL_SATURATION = 3;
     private static final String[] TOOL_NAMES = {"Rotate", "Bright", "Contrast", "Saturation"};
     private static final int ADJUST_MAX = 100; // adjustments run -ADJUST_MAX..ADJUST_MAX
+    private static final String KEEP_AWAKE_NOTE = "\nScreen stays on until the transfer ends";
 
     // The devices we support, alphabetically by profile name; the device view picks one.
     private final EinkDevice[] devices = {
@@ -506,7 +508,7 @@ public class MainActivity extends Activity {
         disarm();
         pendingImage = current;
         updateSendButtons();
-        status.setText("Image armed: hold the tag near the phone");
+        status.setText("Image armed: hold the tag near the phone" + KEEP_AWAKE_NOTE);
     }
 
     private void armText() {
@@ -518,7 +520,7 @@ public class MainActivity extends Activity {
         disarm();
         pendingText = text;
         updateSendButtons();
-        status.setText("Text armed: hold the tag near the phone");
+        status.setText("Text armed: hold the tag near the phone" + KEEP_AWAKE_NOTE);
     }
 
     /** Arms a one-shot firmware transfer: the next tag tap flashes it. */
@@ -526,7 +528,8 @@ public class MainActivity extends Activity {
         disarm();
         pendingFirmware = bytes;
         status.setText("Firmware armed: " + name + " (" + bytes.length + " bytes)\n"
-                + "Hold the tag near the phone to flash it.");
+                + "Hold the tag near the phone to flash it." + KEEP_AWAKE_NOTE);
+        updateSendButtons();
     }
 
     private void disarm() {
@@ -540,6 +543,15 @@ public class MainActivity extends Activity {
     private void updateSendButtons() {
         armed(imageSend, pendingImage != null, imageSendText, imageSendBackground);
         armed(textSend, pendingText != null, textSendText, textSendBackground);
+        // Reader mode stops when the screen turns off, and a field-powered tag
+        // may still be refreshing long after the last touch.
+        boolean awake = pendingImage != null || pendingText != null
+                || pendingFirmware != null || busy.get();
+        if (awake) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     private void armed(Button button, boolean armed,
