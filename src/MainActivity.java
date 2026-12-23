@@ -2,6 +2,8 @@ package com.example.einktap;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -609,6 +611,7 @@ public class MainActivity extends Activity {
             }
         } catch (IOException e) {
             message.append('\n').append(e.getMessage());
+            showFailure("Image not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -628,6 +631,7 @@ public class MainActivity extends Activity {
             }
         } catch (IOException | FormatException e) {
             message.append('\n').append(e.getMessage());
+            showFailure("Text not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -647,6 +651,7 @@ public class MainActivity extends Activity {
             }
         } catch (IOException e) {
             message.append('\n').append(e.getMessage());
+            showFailure("Firmware not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -671,6 +676,24 @@ public class MainActivity extends Activity {
 
     private void showStatus(String text) {
         runOnUiThread(() -> status.setText(text));
+    }
+
+    /** A failed transfer stays on screen until dismissed: the next tag read replaces the status. */
+    private void showFailure(String title, String text) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(text)
+                    .setPositiveButton("OK", null)
+                    .setNeutralButton("Copy", (dialog, which) ->
+                            getSystemService(ClipboardManager.class).setPrimaryClip(
+                                    ClipData.newPlainText(title, text)))
+                    .setCancelable(false)
+                    .show();
+        });
     }
 
     // ---- image -----------------------------------------------------------------

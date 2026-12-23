@@ -24,6 +24,11 @@ public final class NfcLink implements Link {
     }
 
     @Override
+    public int getTimeout() {
+        return tag.getTimeout();
+    }
+
+    @Override
     public void close() throws IOException {
         tag.close();
     }

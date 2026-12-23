@@ -49,6 +49,10 @@ public final class VidabaySnap implements EinkDevice {
     private static final int MAX_EMPTY_POLLS = 20;
     /** Firmware after this version expects an end marker for the last chunk. */
     private static final int END_MARKER_FIRMWARE = 500;
+    /** Device info byte that also asks for the end marker (SN3H-G models), per MagPaper. */
+    private static final int MODEL_FLAG = 4;
+    /** Where the session token starts in the device info answer (MagPaper: bytes 28..31). */
+    private static final int TOKEN_OFFSET = 28;
 
     @Override
     public DeviceProfile profile() {
@@ -66,17 +70,36 @@ public final class VidabaySnap implements EinkDevice {
         return "";
     }
 
+    /** Sends the image; a failure carries the tag's raw answers so it can be diagnosed. */
     @Override
     public void send(Link link, EinkImage image, TransferListener listener) throws IOException {
+        StringBuilder log = new StringBuilder();
+        long start = System.currentTimeMillis();
+        try {
+            send(link, image, listener, log);
+        } catch (IOException e) {
+            log.append(String.format("\nfailed after %.1f s",
+                    (System.currentTimeMillis() - start) / 1000.0));
+            throw new IOException(e.getMessage() + "\n\n--- tag log ---" + log, e);
+        }
+    }
+
+    private void send(Link link, EinkImage image, TransferListener listener, StringBuilder log)
+            throws IOException {
         link.setTimeout(COMMAND_TIMEOUT);
 
         byte[] probe = send(link, frame(new byte[]{0x00, 0x00, 0x00, 0x00, 0x01}));
+        log.append("\nprobe: ").append(Util.hex(probe));
         if (probe.length > 3 && probe[2] == 0x26 && probe[3] == 0x52) {
             throw new IOException("Other VidaBay protocol variant (2652)");
         }
 
         byte[] info = send(link, frame(new byte[]{0x00, 0x4A, 0x01, 0x00}));
-        if (info.length < 29) {
+        log.append("\ninfo: ").append(Util.hex(info));
+        if (info.length >= 20) {
+            log.append("\nmodel: ").append(new String(info, 6, 14).trim());
+        }
+        if (info.length < TOKEN_OFFSET + 4) {
             throw new IOException("Short device info (" + info.length + " bytes)");
         }
         int width = u16(info, 21);
@@ -85,39 +108,57 @@ public final class VidabaySnap implements EinkDevice {
             throw new IOException("Display is " + width + "x" + height
                     + ", expected " + WIDTH + "x" + HEIGHT);
         }
-        byte[] token = Arrays.copyOfRange(info, info.length - 4, info.length);
+        // The token sits at a fixed offset: some phones also return the tag's
+        // trailing 90 00 status word, so the last 4 bytes are not always it.
+        byte[] token = Arrays.copyOfRange(info, TOKEN_OFFSET, TOKEN_OFFSET + 4);
+        log.append("\ntoken: ").append(Util.hex(token));
 
-        send(link, frame(new byte[]{0x00, 0x4A, 0x01, 0x09, 0x00}, token));
-        send(link, frame(new byte[]{0x00, 0x4A, 0x09, 0x00, 0x00, (byte) 0xFF}, token));
+        log.append("\nhw: ").append(Util.hex(
+                send(link, frame(new byte[]{0x00, 0x4A, 0x01, 0x09, 0x00}, token))));
+        log.append("\nsession: ").append(Util.hex(
+                send(link, frame(new byte[]{0x00, 0x4A, 0x09, 0x00, 0x00, (byte) 0xFF}, token))));
 
         List<byte[]> chunks = chunks(encode(image));
         int count = chunks.size();
-        int next = nextIndex(send(link, frame(
+        byte[] started = send(link, frame(
                 new byte[]{0x00, 0x4A, 0x09, 0x01, 0x02, (byte) (count >> 8), (byte) count},
-                token)));
+                token));
+        log.append("\nstart: ").append(Util.hex(started));
+        int next = nextIndex(started);
 
         // The tag answers each chunk with the index it wants next, so a chunk
         // it did not take is simply sent again.
         int budget = count * 3;
+        int sent = 0;
+        byte[] answer = new byte[0];
         while (next <= count) {
             if (next < 1 || budget-- == 0) {
                 throw new IOException("Display asked for chunk " + next + " of " + count);
             }
-            next = nextIndex(send(link, chunkPayload(next, chunks.get(next - 1))));
+            answer = send(link, chunkPayload(next, chunks.get(next - 1)));
+            sent++;
+            next = nextIndex(answer);
             if (listener != null) {
                 listener.onProgress(90 * Math.max(0, next - 1) / count,
                         "Writing " + Math.min(next - 1, count) + "/" + count);
             }
         }
 
-        if (firmwareVersion(info) > END_MARKER_FIRMWARE) {
+        log.append("\nchunks: ").append(count).append(" in ").append(sent).append(" sends")
+                .append("\nlast chunk answer: ").append(Util.hex(answer));
+
+        boolean endMarker = needsEndMarker(info);
+        String tagState = "firmware " + firmwareVersion(info) + ", flag " + info[MODEL_FLAG]
+                + ", end marker " + (endMarker ? "sent" : "not sent");
+        if (endMarker) {
             int end = count + 1;
             byte[] payload = new byte[6 + 182];
             System.arraycopy(
                     new byte[]{0x00, 0x4A, 0x09, 0x02, (byte) (end >> 8), (byte) end},
                     0, payload, 0, 6);
-            send(link, payload);
+            log.append("\nend: ").append(Util.hex(send(link, payload)));
         }
+        log.append('\n').append(tagState);
 
         if (listener != null) {
             listener.onProgress(95, "Hold the phone on the tag");
@@ -125,7 +166,7 @@ public final class VidabaySnap implements EinkDevice {
         // The vendor app pauses briefly before polling; without it the tag
         // drops the link when it answers a long refresh.
         Util.sleep(100);
-        waitRefresh(link, token);
+        waitRefresh(link, token, tagState);
         if (listener != null) {
             listener.onProgress(100, "Done");
         }
@@ -188,23 +229,32 @@ public final class VidabaySnap implements EinkDevice {
      * the panel is done, so this is one long poll - and if the tag loses the
      * field the exchange fails at once instead of us pretending it is busy.
      */
-    private static void waitRefresh(Link link, byte[] token) throws IOException {
+    private static void waitRefresh(Link link, byte[] token, String tagState) throws IOException {
         link.setTimeout(REFRESH_TIMEOUT);
         byte[] poll = frame(new byte[]{0x00, 0x4A, 0x05, 0x00}, token);
+        long refreshStart = System.currentTimeMillis();
         for (int empty = 0; empty <= MAX_EMPTY_POLLS; empty++) {
             long start = System.currentTimeMillis();
             byte[] answer;
             try {
                 answer = send(link, poll);
             } catch (IOException e) {
-                if (System.currentTimeMillis() - start >= REFRESH_TIMEOUT - 500) {
+                // How long the poll lasted, and Android's own reason, tell a
+                // weak field from a phone that gives up on the long exchange.
+                long now = System.currentTimeMillis();
+                String detail = String.format("\npoll %d after %.1f s (%.1f s refreshing): %s: %s"
+                                + "\ntimeout %d ms (asked %d), %s",
+                        empty + 1, (now - start) / 1000.0, (now - refreshStart) / 1000.0,
+                        e.getClass().getSimpleName(), e.getMessage(),
+                        link.getTimeout(), REFRESH_TIMEOUT, tagState);
+                if (now - start >= REFRESH_TIMEOUT - 500) {
                     // The tag stayed powered for the whole poll but never
                     // reported a result: the panel did not refresh.
                     throw new IOException("Refresh not confirmed - the display may not have"
-                            + " refreshed. Move the phone on the tag and try again");
+                            + " refreshed. Move the phone on the tag and try again" + detail);
                 }
                 throw new IOException("Lost the tag - the display may not have refreshed."
-                        + " Hold the phone on it and try again");
+                        + " Hold the phone on it and try again" + detail);
             }
             if (answer.length > 5 && answer[2] == 0x09 && answer[3] == 0x03) {
                 if (answer[5] == 0x00) {
@@ -249,6 +299,15 @@ public final class VidabaySnap implements EinkDevice {
             throw new IOException("Unexpected chunk answer");
         }
         return u16(answer, 6);
+    }
+
+    /**
+     * The vendor app sends the end marker by version only; MagPaper also sends
+     * it when the model flag is 1 or 2 (SN3H-G), so do both.
+     */
+    private static boolean needsEndMarker(byte[] info) {
+        int flag = info[MODEL_FLAG];
+        return flag == 1 || flag == 2 || firmwareVersion(info) > END_MARKER_FIRMWARE;
     }
 
     /** Number after the last '-' of the version string, e.g. "SN3G-31-V103" is 103. */

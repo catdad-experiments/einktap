@@ -10,4 +10,7 @@ public interface Link extends Closeable {
 
     /** Sets how long the transport waits for an answer, in milliseconds. */
     void setTimeout(int millis) throws IOException;
+
+    /** The timeout the transport actually uses, which may differ from the one set. */
+    int getTimeout();
 }
