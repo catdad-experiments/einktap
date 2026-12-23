@@ -608,10 +608,15 @@ public class MainActivity extends Activity {
                 device.send(link, image, (percent, text) ->
                         showStatus(device.profile().name() + " " + percent + "%\n" + text));
                 message.append("\nImage sent");
+                if (device instanceof VidabaySnap) {
+                    // The tag can report success without refreshing: keep its log on screen.
+                    showReport("Image sent", message + "\n\n--- tag log ---"
+                            + ((VidabaySnap) device).lastLog());
+                }
             }
         } catch (IOException e) {
             message.append('\n').append(e.getMessage());
-            showFailure("Image not sent", message.toString());
+            showReport("Image not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -631,7 +636,7 @@ public class MainActivity extends Activity {
             }
         } catch (IOException | FormatException e) {
             message.append('\n').append(e.getMessage());
-            showFailure("Text not sent", message.toString());
+            showReport("Text not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -651,7 +656,7 @@ public class MainActivity extends Activity {
             }
         } catch (IOException e) {
             message.append('\n').append(e.getMessage());
-            showFailure("Firmware not sent", message.toString());
+            showReport("Firmware not sent", message.toString());
         }
         showStatus(message.toString());
     }
@@ -678,8 +683,11 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> status.setText(text));
     }
 
-    /** A failed transfer stays on screen until dismissed: the next tag read replaces the status. */
-    private void showFailure(String title, String text) {
+    /**
+     * A failed transfer (or a VidaBay result) stays on screen until dismissed:
+     * the next tag read replaces the status.
+     */
+    private void showReport(String title, String text) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 return;

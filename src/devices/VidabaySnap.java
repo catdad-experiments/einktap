@@ -49,10 +49,22 @@ public final class VidabaySnap implements EinkDevice {
     private static final int MAX_EMPTY_POLLS = 20;
     /** Firmware after this version expects an end marker for the last chunk. */
     private static final int END_MARKER_FIRMWARE = 500;
-    /** Device info byte that also asks for the end marker (SN3H-G models), per MagPaper. */
+    /**
+     * Device info byte that also asks for the end marker (SN3H-G models), per
+     * MagPaper; the vendor iOS SDK reads the same byte as the protocol version.
+     */
     private static final int MODEL_FLAG = 4;
     /** Where the session token starts in the device info answer (MagPaper: bytes 28..31). */
     private static final int TOKEN_OFFSET = 28;
+    /** Device info byte with compression, flip and scan bits, per the vendor iOS SDK. */
+    private static final int LAYOUT = 25;
+
+    private volatile String lastLog = "";
+
+    /** The tag log of the last send, kept after a success too: the tag may still not refresh. */
+    public String lastLog() {
+        return lastLog;
+    }
 
     @Override
     public DeviceProfile profile() {
@@ -87,7 +99,7 @@ public final class VidabaySnap implements EinkDevice {
                 : String.format("cipher %02X", probe[5])) : "?";
         return "VidaBay " + new String(info, 6, 14).trim()
                 + "\nfirmware " + firmwareVersion(info) + ", " + u16(info, 21) + "x"
-                + u16(info, 23) + ", flag " + info[MODEL_FLAG] + ", " + cipher
+                + u16(info, 23) + ", protocol " + info[MODEL_FLAG] + ", " + cipher
                 + "\nid " + id;
     }
 
@@ -98,9 +110,13 @@ public final class VidabaySnap implements EinkDevice {
         long start = System.currentTimeMillis();
         try {
             send(link, image, listener, log);
+            log.append(String.format("\ndone after %.1f s",
+                    (System.currentTimeMillis() - start) / 1000.0));
+            lastLog = log.toString();
         } catch (IOException e) {
             log.append(String.format("\nfailed after %.1f s",
                     (System.currentTimeMillis() - start) / 1000.0));
+            lastLog = log.toString();
             throw new IOException(e.getMessage() + "\n\n--- tag log ---" + log, e);
         }
     }
@@ -123,6 +139,11 @@ public final class VidabaySnap implements EinkDevice {
         if (info.length < TOKEN_OFFSET + 4) {
             throw new IOException("Short device info (" + info.length + " bytes)");
         }
+        log.append("\nprotocol ").append(info[MODEL_FLAG]);
+        // Byte 25, decoded as the iOS SDK does: compression, flip mode, hi-def scan.
+        int layout = info[LAYOUT] & 0xFF;
+        log.append(String.format("\nlayout %02X: compress %d, flip %d, hi-def %d",
+                layout, layout & 3, (layout >> 2) & 3, (layout >> 4) & 3));
         int width = u16(info, 21);
         int height = u16(info, 23);
         if (width != WIDTH || height != HEIGHT) {
@@ -187,7 +208,7 @@ public final class VidabaySnap implements EinkDevice {
         // The vendor app pauses briefly before polling; without it the tag
         // drops the link when it answers a long refresh.
         Util.sleep(100);
-        waitRefresh(link, token, tagState);
+        waitRefresh(link, token, tagState, log);
         if (listener != null) {
             listener.onProgress(100, "Done");
         }
@@ -250,7 +271,8 @@ public final class VidabaySnap implements EinkDevice {
      * the panel is done, so this is one long poll - and if the tag loses the
      * field the exchange fails at once instead of us pretending it is busy.
      */
-    private static void waitRefresh(Link link, byte[] token, String tagState) throws IOException {
+    private static void waitRefresh(Link link, byte[] token, String tagState, StringBuilder log)
+            throws IOException {
         link.setTimeout(REFRESH_TIMEOUT);
         byte[] poll = frame(new byte[]{0x00, 0x4A, 0x05, 0x00}, token);
         long refreshStart = System.currentTimeMillis();
@@ -263,6 +285,8 @@ public final class VidabaySnap implements EinkDevice {
                 // How long the poll lasted, and Android's own reason, tell a
                 // weak field from a phone that gives up on the long exchange.
                 long now = System.currentTimeMillis();
+                log.append(String.format("\npoll %d at %.1f s: %s", empty + 1,
+                        (start - refreshStart) / 1000.0, e.getClass().getSimpleName()));
                 String detail = String.format("\npoll %d after %.1f s (%.1f s refreshing): %s: %s"
                                 + "\ntimeout %d ms (asked %d), %s",
                         empty + 1, (now - start) / 1000.0, (now - refreshStart) / 1000.0,
@@ -277,11 +301,16 @@ public final class VidabaySnap implements EinkDevice {
                 throw new IOException("Lost the tag - the display may not have refreshed."
                         + " Hold the phone on it and try again" + detail);
             }
+            // Every answer is logged: the iOS SDK treats the brief ones as meaningful.
+            log.append(String.format("\npoll %d at %.1f s, answered in %.1f s: %s", empty + 1,
+                    (start - refreshStart) / 1000.0, (System.currentTimeMillis() - start) / 1000.0,
+                    Util.hex(Arrays.copyOf(answer, Math.min(answer.length, 8)))));
             if (answer.length > 5 && answer[2] == 0x09 && answer[3] == 0x03) {
                 if (answer[5] == 0x00) {
                     return;
                 }
-                throw new IOException("Display reported a refresh error");
+                throw new IOException(String.format("Display reported a refresh error (status %02X)",
+                        answer[5]));
             }
             // A brief answer without a status: the tag is there, ask again.
             Util.sleep(POLL_INTERVAL);
