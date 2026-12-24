@@ -97,10 +97,103 @@ public final class VidabaySnap implements EinkDevice {
         // Probe byte 5 is the tag's cipher, per the vendor app; it is not used for images.
         String cipher = probe.length > 5 ? (probe[5] == 0 ? "AES" : probe[5] == 1 ? "SM4"
                 : String.format("cipher %02X", probe[5])) : "?";
-        return "VidaBay " + new String(info, 6, 14).trim()
+        String summary = "VidaBay " + new String(info, 6, 14).trim()
                 + "\nfirmware " + firmwareVersion(info) + ", " + u16(info, 21) + "x"
                 + u16(info, 23) + ", protocol " + info[MODEL_FLAG] + ", " + cipher
                 + "\nid " + id;
+        // Last, so a confused tag cannot hide the VidaBay answers above. Le = 00
+        // asks for the data: the bare 00 D1 00 00 got a plain 90 00 from a Snap.
+        // The busy query (F0 DE) made a Snap drop the link, so it is not sent.
+        return summary + "\nFudan config " + fudanQuery(link,
+                new byte[]{0x00, (byte) 0xD1, 0x00, 0x00, 0x00});
+    }
+
+    /**
+     * Sends a read command of Fudan's standard NFC e-paper set (as used by
+     * TapMora and Good Display tags), raw rather than in the 00 4A wrapper,
+     * to see whether the tag speaks it under the VidaBay layer.
+     *
+     * <p>An SN3H-G-31-V100 Snap does: it answers the config with the app id of
+     * Good Display's four-color tags, set up for a 416x240 screen. The rest of
+     * that layer is unusable there: the busy query (F0 DE) and a second image
+     * packet (F0 D2) reset the tag, and the refresh (F0 D4) does nothing alone
+     * and resets the tag after a VidaBay transfer.
+     */
+    private static String fudanQuery(Link link, byte[] apdu) {
+        byte[] answer;
+        try {
+            answer = link.transceive(apdu);
+        } catch (IOException e) {
+            return e.getClass().getSimpleName();
+        }
+        if (answer.length < 2) {
+            return "short answer " + Util.hex(answer);
+        }
+        int sw = (answer[answer.length - 2] & 0xFF) << 8 | (answer[answer.length - 1] & 0xFF);
+        byte[] data = Arrays.copyOf(answer, answer.length - 2);
+        return String.format("SW %04X (%s)", sw, statusWord(sw))
+                + (data.length > 0 ? " + " + data.length + " bytes" + fudanConfig(data)
+                        + "\nraw " + Util.hex(data) : "");
+    }
+
+    /**
+     * Decodes the TLV answer to Fudan's config command (00 D1 00 00), with the
+     * field meanings Pic2Ink uses for TapMora and Good Display tags.
+     */
+    private static String fudanConfig(byte[] tlv) {
+        StringBuilder text = new StringBuilder();
+        int i = 0;
+        while (i + 2 <= tlv.length) {
+            int tag = tlv[i] & 0xFF;
+            int length = tlv[i + 1] & 0xFF;
+            if (i + 2 + length > tlv.length) {
+                text.append("\n  truncated at ").append(i);
+                break;
+            }
+            byte[] v = Arrays.copyOfRange(tlv, i + 2, i + 2 + length);
+            text.append(String.format("\n  %02X: ", tag));
+            if (tag == 0xA0 && length == 7) {
+                // Width and height as reported: a four-color panel doubles the
+                // height for its 2-bit pixels (a 200x200 one says 200x400), and
+                // its color code can still read as the black/white one.
+                text.append(String.format("screen maker %02X, color code %02X, %dx%d reported",
+                        v[0] & 0xFF, v[2] & 0xFF, u16(v, 5), u16(v, 3)));
+            } else if (tag == 0xA1 && length >= 2) {
+                text.append(v[0] == 1 ? "horizontal" : "vertical")
+                        .append(String.format(" scan, color control %02X", v[1] & 0xFF));
+            } else if (tag == 0xB1 && length >= 1) {
+                text.append(v[0] & 0xFF).append(" images");
+            } else if (tag == 0xB2 && length >= 1) {
+                text.append(v[0] & 0xFF).append(" KB user data");
+            } else if (tag == 0xB3 && length >= 1) {
+                text.append(v[0] != 0 ? "battery" : "no battery");
+            } else if (tag == 0xC0) {
+                text.append("app id ").append(Util.hex(v));
+            } else if (tag == 0xC1) {
+                text.append("uid ").append(Util.hex(v));
+            } else if (tag == 0xD1 && length >= 2) {
+                text.append(v[0] != 0 ? "compression" : "no compression")
+                        .append(String.format(", system version %02X", v[1] & 0xFF));
+            } else {
+                text.append(Util.hex(v));
+            }
+            i += 2 + length;
+        }
+        return text.toString();
+    }
+
+    /** Common ISO 7816 status words, to read the Fudan query answers at a glance. */
+    private static String statusWord(int sw) {
+        switch (sw) {
+            case 0x9000: return "OK";
+            case 0x6D00: return "command not supported";
+            case 0x6E00: return "class not supported";
+            case 0x6700: return "wrong length";
+            case 0x6A86: return "wrong parameters";
+            case 0x6982: return "security not satisfied";
+            case 0x6985: return "conditions not satisfied";
+            default: return "other";
+        }
     }
 
     /** Sends the image; a failure carries the tag's raw answers so it can be diagnosed. */

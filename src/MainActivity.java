@@ -615,8 +615,8 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (IOException e) {
-            message.append('\n').append(e.getMessage());
-            showReport("Image not sent", message.toString());
+            showReport("Image not sent", message + "\n" + e.getMessage());
+            message.append('\n').append(firstLine(e.getMessage()));
         }
         showStatus(message.toString());
     }
@@ -635,8 +635,8 @@ public class MainActivity extends Activity {
                 message.append("\nText sent");
             }
         } catch (IOException | FormatException e) {
-            message.append('\n').append(e.getMessage());
-            showReport("Text not sent", message.toString());
+            showReport("Text not sent", message + "\n" + e.getMessage());
+            message.append('\n').append(firstLine(e.getMessage()));
         }
         showStatus(message.toString());
     }
@@ -655,8 +655,8 @@ public class MainActivity extends Activity {
                 message.append("\nFirmware sent; the label reboots");
             }
         } catch (IOException e) {
-            message.append('\n').append(e.getMessage());
-            showReport("Firmware not sent", message.toString());
+            showReport("Firmware not sent", message + "\n" + e.getMessage());
+            message.append('\n').append(firstLine(e.getMessage()));
         }
         showStatus(message.toString());
     }
@@ -681,6 +681,13 @@ public class MainActivity extends Activity {
 
     private void showStatus(String text) {
         runOnUiThread(() -> status.setText(text));
+    }
+
+    /** The first line of an error: the status line gets the summary, the dialog the details. */
+    private static String firstLine(String text) {
+        String line = String.valueOf(text);
+        int end = line.indexOf('\n');
+        return end < 0 ? line : line.substring(0, end);
     }
 
     /**
